@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Squat Check</title>
+<style>
+ body{margin:0;background:#10141a;color:#eef;font-family:system-ui,sans-serif;text-align:center;padding:12px}
+ h1{font-size:1.3rem;margin:4px}
+ #stage{position:relative;margin:8px auto;max-width:100%;width:fit-content;background:#000;border-radius:12px;overflow:hidden}
+ #stage.mirror{transform:scaleX(-1)}
+ video{display:block;max-width:100%;max-height:60vh}
+ canvas{position:absolute;inset:0;width:100%;height:100%}
+ #stage.wire video{opacity:0}
+ button{font-size:1rem;padding:12px 14px;margin:4px;border:0;border-radius:10px;background:#2f6fed;color:#fff}
+ button:disabled{opacity:.4}
+ #msg{font-size:1.4rem;min-height:1.8em;font-weight:700}
+ small{color:#9aa}
+</style>
+</head>
+<body>
+<h1>Squat Check</h1>
+<div id="msg">Tap Start</div>
+<div>Reps: <b id="reps">0</b> &middot; Deep enough: <b id="good">0</b> &middot; Knee: <b id="knee">--</b></div>
+<div id="stage"><video id="video" playsinline muted></video><canvas id="canvas"></canvas></div>
+<button id="start">Start</button><button id="flip" disabled>Flip camera</button><button id="wire" disabled>Wireframe only</button><button id="reset">Reset</button>
+<p><small>Stand side-on, whole body in view, phone propped at about hip height.<br>Video stays on your phone. Fitness feedback only, not medical advice. Stop if it hurts.</small></p>
+<script type="module">
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[29,31],[27,31],[28,30],[30,32],[28,32]];
+let landmarker, stream, facing = "user", lastTime = -1, running = false;
+
+//LOGIC
+const newState = () => ({reps:0, good:0, down:false, deep:false});
+function angle(a,b,c){
+  let d = Math.abs(Math.atan2(c.y-b.y,c.x-b.x) - Math.atan2(a.y-b.y,a.x-b.x)) * 180/Math.PI;
+  return d > 180 ? 360 - d : d;
+}
+function analyze(lm, w, h, s){
+  const sides = [[23,25,27],[24,26,28]];
+  const score = ids => Math.min(...ids.map(i => lm[i].visibility ?? 0));
+  const ids = score(sides[0]) >= score(sides[1]) ? sides[0] : sides[1];
+  if (score(ids) < 0.5) return {knee:null, msg:"Show your hip, knee and ankle"};
+  const [hip,knee,ankle] = ids.map(i => ({x:lm[i].x*w, y:lm[i].y*h}));
+  const a = angle(hip,knee,ankle);
+  const thigh = Math.hypot(hip.x-knee.x, hip.y-knee.y);
+  const atDepth = hip.y >= knee.y - 0.1*thigh;   // thigh about level or lower
+  let msg = s.down ? (s.deep ? "Good depth! Stand up" : "A bit lower, if comfortable") : "Ready";
+  if (a < 120) s.down = true;
+  if (s.down && atDepth && a < 120) { s.deep = true; msg = "Good depth! Stand up"; }
+  if (s.down && a > 160) {
+    s.reps++; if (s.deep) s.good++;
+    msg = s.deep ? "Nice rep" : "Rep counted, a bit shallow";
+    s.down = s.deep = false;
+  }
+  return {knee:Math.round(a), msg};
+}
+//END
+
+let state = newState(), holdMsg = "", holdUntil = 0;
+
+async function loadModel(){
+  const { PoseLandmarker, FilesetResolver } = await import(CDN + "/vision_bundle.mjs");
+  const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+  const make = delegate => PoseLandmarker.createFromOptions(files, {baseOptions:{modelAssetPath:MODEL, delegate}, runningMode:"VIDEO", numPoses:1});
+  try { return await make("GPU"); } catch { return await make("CPU"); }
+}
+async function openCamera(){
+  stream?.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing, width:{ideal:640}}, audio:false});
+  video.srcObject = stream;
+  await video.play();
+  $("stage").classList.toggle("mirror", facing === "user");
+}
+function loop(){
+  if (video.readyState >= 2 && video.currentTime !== lastTime) {
+    lastTime = video.currentTime;
+    const w = video.videoWidth, h = video.videoHeight;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const lm = landmarker.detectForVideo(video, performance.now()).landmarks[0];
+    ctx.clearRect(0,0,w,h);
+    if (lm) {
+      ctx.strokeStyle = "#3df5a0"; ctx.fillStyle = "#fff"; ctx.lineWidth = 4;
+      for (const [a,b] of BONES) {
+        if ((lm[a].visibility ?? 0) < 0.5 || (lm[b].visibility ?? 0) < 0.5) continue;
+        ctx.beginPath(); ctx.moveTo(lm[a].x*w, lm[a].y*h); ctx.lineTo(lm[b].x*w, lm[b].y*h); ctx.stroke();
+      }
+      for (const i of new Set(BONES.flat())) {
+        if ((lm[i].visibility ?? 0) < 0.5) continue;
+        ctx.beginPath(); ctx.arc(lm[i].x*w, lm[i].y*h, 5, 0, 7); ctx.fill();
+      }
+      const before = state.reps, r = analyze(lm, w, h, state);
+      if (state.reps > before) { holdMsg = r.msg; holdUntil = performance.now() + 1500; }
+      $("msg").textContent = performance.now() < holdUntil ? holdMsg : r.msg;
+      $("knee").textContent = r.knee === null ? "--" : r.knee + "°";
+      $("reps").textContent = state.reps; $("good").textContent = state.good;
+    } else $("msg").textContent = "Step into view";
+  }
+  requestAnimationFrame(loop);
+}
+$("start").onclick = async () => {
+  $("start").disabled = true;
+  try {
+    if (!navigator.mediaDevices) throw new Error("Open this page from an https:// web address");
+    $("msg").textContent = "Starting camera...";
+    await openCamera();
+    $("msg").textContent = "Loading body tracker...";
+    landmarker ??= await loadModel();
+    $("flip").disabled = $("wire").disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    $("msg").textContent = "Error: " + e.message;
+    $("start").disabled = false;
+  }
+};
+$("flip").onclick = async () => {
+  facing = facing === "user" ? "environment" : "user";
+  try { await openCamera(); } catch (e) { $("msg").textContent = "Error: " + e.message; }
+};
+$("wire").onclick = () => $("stage").classList.toggle("wire");
+$("reset").onclick = () => { state = newState(); holdUntil = 0; $("reps").textContent = $("good").textContent = 0; };
+</script>
+</body>
+</html>
