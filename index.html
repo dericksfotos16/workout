@@ -16,14 +16,25 @@
  button:disabled{opacity:.4}
  #msg{font-size:1.4rem;min-height:1.8em;font-weight:700}
  small{color:#9aa}
+ #map{max-width:260px;width:100%;touch-action:manipulation}
+ #map g{cursor:pointer}
+ #map text{fill:#eef;font-size:11px}
+ #advice{font-weight:700;margin:6px;color:#ffd166}
 </style>
 </head>
 <body>
 <h1>Squat Check</h1>
+<div id="advice"></div>
 <div id="msg">Tap Start</div>
 <div>Reps: <b id="reps">0</b> &middot; Deep enough: <b id="good">0</b> &middot; Knee: <b id="knee">--</b></div>
 <div id="stage"><video id="video" playsinline muted></video><canvas id="canvas"></canvas></div>
 <button id="start">Start</button><button id="flip" disabled>Flip camera</button><button id="wire" disabled>Wireframe only</button><button id="reset">Reset</button>
+<h2>Sore spots</h2>
+<div>Tap once for sore (yellow), twice for ouch (red), again to clear. Left and right are your own.</div>
+<svg id="map" viewBox="0 0 260 340" role="group" aria-label="Body map">
+ <g stroke="#5a6475" stroke-width="16" stroke-linecap="round" fill="none"><path d="M130 60V180M85 85H175M85 85L65 185M175 85L195 185M130 180L105 250L100 320M130 180L155 250L160 320"/></g>
+ <circle cx="130" cy="32" r="22" fill="#5a6475"/>
+</svg>
 <p><small>Stand side-on, whole body in view, phone propped at about hip height.<br>Video stays on your phone. Fitness feedback only, not medical advice. Stop if it hurts.</small></p>
 <script type="module">
 const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
@@ -59,6 +70,30 @@ function analyze(lm, w, h, s){
   return {knee:Math.round(a), msg};
 }
 //END
+
+// Sore spots: [name, x, y, affects squats]. Facing away from you, so left is on the left.
+const SPOTS = [["Neck",130,62,0],["Left shoulder",85,85,0],["Right shoulder",175,85,0],["Upper back",130,105,1],["Lower back",130,155,1],
+ ["Left wrist",65,185,0],["Right wrist",195,185,0],["Left hip",105,190,1],["Right hip",155,190,1],["Left knee",105,250,1],["Right knee",155,250,1],["Left ankle",100,315,1],["Right ankle",160,315,1]];
+const COLORS = ["#2f6fed","#ffd166","#ef476f"];
+let sore = {};
+try { sore = JSON.parse(localStorage.getItem("sore")) || {}; } catch {}
+function advise(){
+  const hit = SPOTS.filter(s => s[3] && sore[s[0]]);
+  const ouch = hit.some(s => sore[s[0]] === 2);
+  const names = hit.map(s => s[0].toLowerCase()).join(", ");
+  $("advice").textContent = !hit.length ? "" : ouch ? "Skip squats today: " + names : "Sore " + names + ". Consider resting, or go light.";
+}
+const NS = "http://www.w3.org/2000/svg";
+for (const [name,x,y] of SPOTS) {
+  const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  const g = el("g", {role:"button", tabindex:0}), dot = el("circle", {cx:x, cy:y, r:12, stroke:"#fff"}), title = el("title", {});
+  const paint = () => { const v = sore[name] || 0; dot.setAttribute("fill", COLORS[v]); title.textContent = name + ": " + ["fine","sore","ouch"][v]; g.setAttribute("aria-label", title.textContent); };
+  g.append(title, dot);
+  g.onclick = () => { sore[name] = ((sore[name] || 0) + 1) % 3; try { localStorage.setItem("sore", JSON.stringify(sore)); } catch {} paint(); advise(); };
+  g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); g.onclick(); } };
+  paint(); $("map").append(g);
+}
+advise();
 
 let state = newState(), holdMsg = "", holdUntil = 0;
 
